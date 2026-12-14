@@ -1,0 +1,411 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="theme-color" content="#070b14" />
+  <title>ProMotion AI — تحليل الأداء الحركي</title>
+  <script src="https://cdn.jsdelivr.net/npm/@mediapipe/pose@0.5.1675469404/pose.js" crossorigin="anonymous"></script>
+  <script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils@0.3.1675466862/camera_utils.js" crossorigin="anonymous"></script>
+  <script src="https://cdn.jsdelivr.net/npm/@mediapipe/drawing_utils@0.3.1675466655/drawing_utils.js" crossorigin="anonymous"></script>
+  <style>
+    :root {
+      color-scheme: dark;
+      --bg: #070b14;
+      --card: #111827;
+      --border: #243046;
+      --text: #f3f4f6;
+      --muted: #9ca3af;
+      --ok: #10b981;
+      --err: #ef4444;
+      --accent: #38bdf8;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      min-height: 100vh;
+      padding: 18px;
+      background: radial-gradient(ellipse at top, #111b2b 0, var(--bg) 58%);
+      color: var(--text);
+      font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    }
+    button, select { font: inherit; }
+    .app { max-width: 760px; margin: 0 auto; display: grid; gap: 14px; }
+    .topbar, .box, .feedback {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 16px;
+    }
+    .topbar { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; padding: 14px; }
+    .brand { color: var(--accent); font-size: 1.15rem; font-weight: 800; }
+    .controls { display: flex; gap: 8px; flex-wrap: wrap; }
+    select, button {
+      min-height: 42px;
+      padding: 8px 12px;
+      color: var(--text);
+      background: #1f2937;
+      border: 1px solid #374151;
+      border-radius: 10px;
+    }
+    button { cursor: pointer; }
+    button:disabled { cursor: wait; opacity: .65; }
+    button.primary { color: #06101c; background: var(--accent); border-color: var(--accent); font-weight: 750; }
+    button.danger { background: #7f1d1d; border-color: var(--err); }
+    .stage-wrap {
+      position: relative;
+      width: 100%;
+      aspect-ratio: 4 / 3;
+      overflow: hidden;
+      background: #000;
+      border: 3px solid var(--border);
+      border-radius: 18px;
+      transition: border-color .2s;
+    }
+    .stage-wrap.status-ok { border-color: var(--ok); }
+    .stage-wrap.status-err { border-color: var(--err); }
+    video { display: none; }
+    canvas { display: block; width: 100%; height: 100%; object-fit: cover; }
+    .hud { position: absolute; inset: 12px; display: flex; justify-content: space-between; align-items: flex-start; gap: 8px; pointer-events: none; }
+    .badge { padding: 8px 11px; border-radius: 11px; background: rgb(15 23 42 / 88%); font-size: .9rem; font-weight: 700; }
+    .badge.ok { color: #34d399; border: 1px solid var(--ok); }
+    .badge.err { color: #f87171; border: 1px solid var(--err); }
+    .metrics { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; }
+    .box { padding: 14px 10px; text-align: center; }
+    .lbl { color: var(--muted); font-size: .85rem; }
+    .val { margin-top: 5px; color: var(--accent); font-size: 1.4rem; font-weight: 800; }
+    .feedback { padding: 15px; line-height: 1.7; }
+    .feedback strong { display: block; margin-bottom: 4px; }
+    .feedback p { margin: 0; color: #d1d5db; }
+    .note { color: var(--muted); font-size: .82rem; line-height: 1.6; text-align: center; }
+    @media (max-width: 540px) {
+      body { padding: 10px; }
+      .topbar { align-items: stretch; }
+      .brand { text-align: center; }
+      .controls { display: grid; grid-template-columns: 1fr 1fr; }
+      .controls select { grid-column: 1 / -1; }
+      .metrics { gap: 7px; }
+      .box { padding: 11px 5px; }
+      .lbl { font-size: .75rem; }
+      .val { font-size: 1.2rem; }
+      .badge { padding: 7px 8px; font-size: .8rem; }
+    }
+  </style>
+</head>
+<body>
+  <main class="app">
+    <header class="topbar">
+      <div class="brand">ProMotion AI Live</div>
+      <div class="controls">
+        <select id="modeSelect" aria-label="نوع التمرين">
+          <option value="squat">الجيم: سكوات (Squat)</option>
+          <option value="lunge">الجيم: طعن أمامي (Lunge)</option>
+          <option value="sprint">الجري والكرة: حركة الركبة والجذع</option>
+        </select>
+        <button id="toggleCamBtn" class="primary" type="button">تشغيل الكاميرا</button>
+        <button id="flipCamBtn" type="button">قلب الكاميرا</button>
+        <button id="langBtn" type="button">English</button>
+      </div>
+    </header>
+
+    <section id="stageWrap" class="stage-wrap" aria-label="عرض الكاميرا وتحليل الحركة">
+      <video id="videoEl" playsinline></video>
+      <canvas id="canvasEl"></canvas>
+      <div class="hud">
+        <div id="statusBadge" class="badge" aria-live="polite">جاهز للتشغيل</div>
+        <div id="angleBadge" class="badge">الركبة: --°</div>
+      </div>
+    </section>
+
+    <section class="metrics" aria-label="نتائج التحليل">
+      <div class="box"><div class="lbl" id="lblReps">عدّات صحيحة</div><div class="val" id="repsVal">0</div></div>
+      <div class="box"><div class="lbl" id="lblErrors">أخطاء مرصودة</div><div class="val" id="errVal">0</div></div>
+      <div class="box"><div class="lbl" id="lblAngle">زاوية الركبة</div><div class="val" id="angleVal">--°</div></div>
+    </section>
+
+    <section class="feedback" aria-live="polite">
+      <strong id="fbTitle">التوجيه والتصحيح الفوري</strong>
+      <p id="fbText">اضغط «تشغيل الكاميرا» وقف بحيث يظهر جسمك بالكامل من الرأس إلى القدمين.</p>
+    </section>
+    <p class="note" id="noteText">التحليل إرشادي ولا يُعد بديلاً عن مدرب أو مختص صحي. استخدم الكاميرا في مكان آمن.</p>
+  </main>
+
+  <script>
+    const $ = (id) => document.getElementById(id);
+    const videoEl = $("videoEl");
+    const canvasEl = $("canvasEl");
+    const ctx = canvasEl.getContext("2d");
+    const stageWrap = $("stageWrap");
+    const statusBadge = $("statusBadge");
+    const angleBadge = $("angleBadge");
+    const repsVal = $("repsVal");
+    const errVal = $("errVal");
+    const angleVal = $("angleVal");
+    const fbTitle = $("fbTitle");
+    const fbText = $("fbText");
+    const modeSelect = $("modeSelect");
+    const toggleCamBtn = $("toggleCamBtn");
+    const flipCamBtn = $("flipCamBtn");
+    const langBtn = $("langBtn");
+
+    let lang = "ar";
+    let facingMode = "user";
+    let stream = null;
+    let running = false;
+    let starting = false;
+    let reps = 0;
+    let errors = 0;
+    let downState = false;
+    let activeError = "";
+    let lastSpoken = "";
+    let lastSpeakTime = 0;
+
+    const copy = {
+      ar: {
+        ready: "جاهز للتشغيل", start: "تشغيل الكاميرا", stop: "إيقاف الكاميرا", flip: "قلب الكاميرا",
+        reps: "عدّات صحيحة", errors: "أخطاء مرصودة", angle: "زاوية الركبة", knee: "الركبة",
+        title: "التوجيه والتصحيح الفوري", startHelp: "اضغط «تشغيل الكاميرا» وقف بحيث يظهر جسمك بالكامل من الرأس إلى القدمين.",
+        noPose: "لم يتم رصد الجسم بوضوح. ابتعد قليلاً عن الكاميرا وتأكد من ظهور جسمك بالكامل.",
+        cameraError: "تعذر فتح الكاميرا. تحقق من الإذن واستخدم HTTPS أو localhost.",
+        leanShort: "تنبيه: ميل الجذع", leanDetail: "حافظ على جذع متوازن وارفع صدرك أثناء الحركة.",
+        sprintShort: "تنبيه: وضعية الجري", sprintDetail: "حافظ على توازن الجذع وادفع الركبة للأمام.",
+        goodRep: "أداء جيد", goodRepDetail: "أكملت عدة بحركة متحكم بها. استمر بنفس الوتيرة.",
+        tracking: "متابعة الحركة", trackingDetail: "تحرك تدريجياً مع الحفاظ على توازن الجذع.",
+        goodSprint: "حركة جيدة", goodSprintDetail: "وضع الركبة والجذع مناسب في هذه اللحظة.",
+        note: "التحليل إرشادي ولا يُعد بديلاً عن مدرب أو مختص صحي. استخدم الكاميرا في مكان آمن.",
+        language: "English", cameraBlocked: "تعذر فتح الكاميرا"
+      },
+      en: {
+        ready: "Ready", start: "Start Camera", stop: "Stop Camera", flip: "Flip Camera",
+        reps: "Valid Reps", errors: "Form Alerts", angle: "Knee Angle", knee: "Knee",
+        title: "Live Coaching & Guidance", startHelp: "Start the camera and stand far enough back to keep your full body in frame.",
+        noPose: "Body not clearly detected. Step back and make sure your full body is visible.",
+        cameraError: "Could not open camera. Allow access and use HTTPS or localhost.",
+        leanShort: "Form alert: Trunk", leanDetail: "Keep your trunk balanced and lift your chest as you move.",
+        sprintShort: "Form alert: Stride", sprintDetail: "Keep your trunk balanced and drive your knee forward.",
+        goodRep: "Good rep", goodRepDetail: "You completed a controlled rep. Keep the same tempo.",
+        tracking: "Tracking motion", trackingDetail: "Move smoothly while keeping your trunk balanced.",
+        goodSprint: "Good movement", goodSprintDetail: "Your knee and trunk position look suitable at this moment.",
+        note: "Guidance only; this is not a substitute for a coach or healthcare professional. Exercise in a safe space.",
+        language: "العربية", cameraBlocked: "Camera unavailable"
+      }
+    };
+
+    function speak(message) {
+      if (!("speechSynthesis" in window)) return;
+      const now = Date.now();
+      if (message === lastSpoken && now - lastSpeakTime < 3500) return;
+      lastSpoken = message;
+      lastSpeakTime = now;
+      window.speechSynthesis.cancel();
+      const utterance = new SpeechSynthesisUtterance(message);
+      utterance.lang = lang === "ar" ? "ar-EG" : "en-US";
+      window.speechSynthesis.speak(utterance);
+    }
+
+    function calcAngle(a, b, c) {
+      const ab = { x: (a.x - b.x) * canvasEl.width, y: (a.y - b.y) * canvasEl.height };
+      const cb = { x: (c.x - b.x) * canvasEl.width, y: (c.y - b.y) * canvasEl.height };
+      const dot = ab.x * cb.x + ab.y * cb.y;
+      const magnitude = Math.hypot(ab.x, ab.y) * Math.hypot(cb.x, cb.y);
+      if (!magnitude) return 180;
+      const cosine = Math.max(-1, Math.min(1, dot / magnitude));
+      return Math.round(Math.acos(cosine) * 180 / Math.PI);
+    }
+
+    function setVerdict(isOk, shortMessage, detailMessage, spokenMessage = "") {
+      stageWrap.classList.toggle("status-ok", isOk);
+      stageWrap.classList.toggle("status-err", !isOk);
+      statusBadge.classList.toggle("ok", isOk);
+      statusBadge.classList.toggle("err", !isOk);
+      statusBadge.textContent = shortMessage;
+      fbText.textContent = detailMessage;
+      if (spokenMessage) speak(spokenMessage);
+    }
+
+    function selectVisibleSide(landmarks) {
+      const sides = [
+        [11, 23, 25, 27],
+        [12, 24, 26, 28]
+      ];
+      const score = (indices) => indices.reduce((sum, index) => sum + (landmarks[index]?.visibility ?? 0), 0);
+      const chosen = score(sides[0]) >= score(sides[1]) ? sides[0] : sides[1];
+      if (chosen.some((index) => !landmarks[index] || (landmarks[index].visibility ?? 0) < 0.5)) return null;
+      return chosen.map((index) => landmarks[index]);
+    }
+
+    function evaluatePose(landmarks) {
+      const selected = selectVisibleSide(landmarks);
+      if (!selected) {
+        statusBadge.textContent = lang === "ar" ? "تعذر رصد الجسم" : "Body not detected";
+        fbText.textContent = copy[lang].noPose;
+        stageWrap.classList.remove("status-ok", "status-err");
+        statusBadge.classList.remove("ok", "err");
+        return;
+      }
+
+      const [shoulder, hip, knee, ankle] = selected;
+      const kneeAngle = calcAngle(hip, knee, ankle);
+      const trunkAngle = calcAngle(shoulder, hip, knee);
+      angleVal.textContent = `${kneeAngle}°`;
+      angleBadge.textContent = `${copy[lang].knee}: ${kneeAngle}°`;
+
+      if (modeSelect.value === "sprint") {
+        const goodSprint = kneeAngle < 135 && trunkAngle >= 60;
+        if (goodSprint) {
+          activeError = "";
+          setVerdict(true, copy[lang].goodSprint, copy[lang].goodSprintDetail);
+        } else {
+          if (activeError !== "sprint") errors += 1;
+          activeError = "sprint";
+          errVal.textContent = String(errors);
+          setVerdict(false, copy[lang].sprintShort, copy[lang].sprintDetail);
+        }
+        return;
+      }
+
+      if (trunkAngle < 55) {
+        if (activeError !== "trunk") errors += 1;
+        activeError = "trunk";
+        errVal.textContent = String(errors);
+        setVerdict(false, copy[lang].leanShort, copy[lang].leanDetail);
+        return;
+      }
+
+      activeError = "";
+      if (kneeAngle < 105) downState = true;
+      if (kneeAngle > 160 && downState) {
+        downState = false;
+        reps += 1;
+        repsVal.textContent = String(reps);
+        setVerdict(true, copy[lang].goodRep, copy[lang].goodRepDetail);
+        speak(lang === "ar" ? "ممتاز، أداء صحيح" : "Great rep, good form");
+        return;
+      }
+      setVerdict(true, copy[lang].tracking, copy[lang].trackingDetail);
+    }
+
+    const pose = new Pose({
+      locateFile: (file) => `https://cdn.jsdelivr.net/npm/@mediapipe/pose@0.5.1675469404/${file}`
+    });
+    pose.setOptions({
+      modelComplexity: 1,
+      smoothLandmarks: true,
+      minDetectionConfidence: 0.5,
+      minTrackingConfidence: 0.5
+    });
+    pose.onResults((results) => {
+      const width = videoEl.videoWidth || 640;
+      const height = videoEl.videoHeight || 480;
+      if (canvasEl.width !== width || canvasEl.height !== height) {
+        canvasEl.width = width;
+        canvasEl.height = height;
+      }
+      ctx.save();
+      ctx.clearRect(0, 0, canvasEl.width, canvasEl.height);
+      if (results.image) ctx.drawImage(results.image, 0, 0, canvasEl.width, canvasEl.height);
+      if (results.poseLandmarks) {
+        drawConnectors(ctx, results.poseLandmarks, POSE_CONNECTIONS, { color: "#38bdf8", lineWidth: 3 });
+        drawLandmarks(ctx, results.poseLandmarks, { color: "#facc15", lineWidth: 2, radius: 4 });
+        evaluatePose(results.poseLandmarks);
+      } else {
+        statusBadge.textContent = lang === "ar" ? "تعذر رصد الجسم" : "Body not detected";
+        fbText.textContent = copy[lang].noPose;
+        stageWrap.classList.remove("status-ok", "status-err");
+        statusBadge.classList.remove("ok", "err");
+      }
+      ctx.restore();
+    });
+
+    async function startCamera() {
+      if (starting || running) return;
+      starting = true;
+      toggleCamBtn.disabled = true;
+      flipCamBtn.disabled = true;
+      try {
+        stream = await navigator.mediaDevices.getUserMedia({
+          video: { facingMode, width: { ideal: 640 }, height: { ideal: 480 } },
+          audio: false
+        });
+        videoEl.srcObject = stream;
+        await videoEl.play();
+        running = true;
+        toggleCamBtn.textContent = copy[lang].stop;
+        toggleCamBtn.classList.remove("primary");
+        toggleCamBtn.classList.add("danger");
+        const processFrame = async () => {
+          if (!running) return;
+          if (videoEl.readyState >= 2) await pose.send({ image: videoEl });
+          if (running) requestAnimationFrame(processFrame);
+        };
+        requestAnimationFrame(processFrame);
+      } catch (error) {
+        if (stream) stream.getTracks().forEach((track) => track.stop());
+        stream = null;
+        videoEl.srcObject = null;
+        setVerdict(false, copy[lang].cameraBlocked, copy[lang].cameraError);
+      } finally {
+        starting = false;
+        toggleCamBtn.disabled = false;
+        flipCamBtn.disabled = false;
+      }
+    }
+
+    function stopCamera() {
+      running = false;
+      if (stream) stream.getTracks().forEach((track) => track.stop());
+      stream = null;
+      videoEl.pause();
+      videoEl.srcObject = null;
+      toggleCamBtn.textContent = copy[lang].start;
+      toggleCamBtn.classList.remove("danger");
+      toggleCamBtn.classList.add("primary");
+      stageWrap.classList.remove("status-ok", "status-err");
+      statusBadge.classList.remove("ok", "err");
+      statusBadge.textContent = copy[lang].ready;
+    }
+
+    function resetSession() {
+      reps = 0;
+      errors = 0;
+      downState = false;
+      activeError = "";
+      repsVal.textContent = "0";
+      errVal.textContent = "0";
+      angleVal.textContent = "--°";
+      angleBadge.textContent = `${copy[lang].knee}: --°`;
+      fbText.textContent = copy[lang].startHelp;
+      stageWrap.classList.remove("status-ok", "status-err");
+      statusBadge.classList.remove("ok", "err");
+      statusBadge.textContent = running ? (lang === "ar" ? "متابعة الحركة" : "Tracking motion") : copy[lang].ready;
+    }
+
+    toggleCamBtn.addEventListener("click", () => running ? stopCamera() : startCamera());
+    flipCamBtn.addEventListener("click", () => {
+      facingMode = facingMode === "user" ? "environment" : "user";
+      if (running) {
+        stopCamera();
+        startCamera();
+      }
+    });
+    modeSelect.addEventListener("change", resetSession);
+    langBtn.addEventListener("click", () => {
+      lang = lang === "ar" ? "en" : "ar";
+      document.documentElement.lang = lang;
+      document.documentElement.dir = lang === "ar" ? "rtl" : "ltr";
+      langBtn.textContent = copy[lang].language;
+      $("lblReps").textContent = copy[lang].reps;
+      $("lblErrors").textContent = copy[lang].errors;
+      $("lblAngle").textContent = copy[lang].angle;
+      fbTitle.textContent = copy[lang].title;
+      $("noteText").textContent = copy[lang].note;
+      toggleCamBtn.textContent = running ? copy[lang].stop : copy[lang].start;
+      flipCamBtn.textContent = copy[lang].flip;
+      if (!running) {
+        statusBadge.textContent = copy[lang].ready;
+        angleBadge.textContent = `${copy[lang].knee}: --°`;
+        fbText.textContent = copy[lang].startHelp;
+      }
+    });
+  </script>
+</body>
+</html>
